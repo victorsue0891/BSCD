@@ -62,7 +62,7 @@ sh deploy/start-session.sh
 
 上面的 `sh deploy/start-session.sh` 應在 **Pi 本機圖形桌面的終端機**執行。若從 SSH 操作，請依部署文件確認 systemd 使用者環境已匯入桌面的顯示設定，再執行 `systemctl --user start pimex.service`。
 
-`pimex.service` 以 pi 的 systemd 使用者服務執行，啟動參數包含全螢幕及 `/dev/ttyUSB0`。labwc 的 XDG autostart 會在桌面就緒後匯入顯示環境並啟動此服務，避免在 Wayland 尚未就緒時啟動 GUI。程式退出後 5 秒重新啟動；需暫停時使用 `stop`。服務只開啟串口，不會自行開始量測；仍需收到 `FW_VERSION: 028` 才能開始實機 CV。
+`pimex.service` 以 pi 的 systemd 使用者服務執行，啟動參數包含全螢幕及 `/dev/ttyUSB0`。labwc 的 XDG autostart 會在桌面就緒後匯入顯示環境並啟動此服務，避免在 Wayland 尚未就緒時啟動 GUI。程式退出後 5 秒重新啟動；需暫停時使用 `stop`。服務不會自行開始量測；需完成 `FW_VERSION: 028 → FW_ACK 028 → READY 028` 握手，才能開始實機 CV。
 
 ```sh
 systemctl --user status pimex.service
@@ -73,7 +73,9 @@ systemctl --user stop pimex.service
 
 永久取消開機啟動時，需同時執行 `systemctl --user disable --now pimex.service`，並移走 `~/.config/autostart/pimex.desktop`。桌面入口與 service 設定原始檔保留在 `deploy/`。
 
-在「連線」選擇本機裝置 `/dev/ttyUSB0`；程式也支援其他串口，例如 `/dev/serial0` 或 `/dev/ttyACM0`。串口採 **115200、8N1、無流量控制**；送出換行可選 LF 或 CRLF，須依實機確認。程式不會自動重置 ESP32，實機開始前必須收到 `FW_VERSION: 028`；若連線時錯過開機訊息，保持連線並重新啟動 ESP32。GPIO UART 需先由 Raspberry Pi OS 設定啟用並停用該埠的登入主控台。
+在「連線」選擇本機裝置 `/dev/ttyUSB0`；程式也支援其他串口，例如 `/dev/serial0` 或 `/dev/ttyACM0`。串口採 **115200、8N1、無流量控制**；送出換行可選 LF 或 CRLF，須依實機確認。程式不會自動重置 ESP32。主板須週期廣播 `FW_VERSION: 028`，收到 Pi 的 `FW_ACK 028` 後停止廣播並回 `READY 028`；Pi 只有收到相符 READY 才解鎖 Start。重新連線時若主板已停止廣播，需以主板 Reset 或既有連線偵測重新啟動廣播。GPIO UART 需先由 Raspberry Pi OS 設定啟用並停用該埠的登入主控台。
+
+**2026-11-28 握手更新需要 ESP32 韌體配合修改。** 沒有 READY 的舊韌體將無法開始實機 CV；部署前請對照 [握手協定與 ESP32 修改規格](deploy/HANDSHAKE.md)。模擬與舊紀錄重播維持可用。
 
 OS 與 Qt6 套件依據：[Raspberry Pi OS 官方下載頁](https://www.raspberrypi.com/software/operating-systems/)、[Debian PyQt6 套件](https://packages.debian.org/trixie/python3-pyqt6)、[Debian QtSerialPort 套件](https://packages.debian.org/trixie/python3-pyqt6.qtserialport)、[Qt6 Wayland 平台套件](https://packages.debian.org/trixie/qt6-wayland)、[Qt QSerialPort 官方文件](https://doc.qt.io/qt-6/qserialport.html)。保留桌面環境預設的 Wayland／X11 選擇，不強制指定 Qt 平台。使用非阻塞 `readyRead` 事件，未在 UI 執行緒呼叫等待串口的阻塞函式。
 
@@ -183,7 +185,7 @@ RX/TX 在量測中持續寫入；正常結束、中止及錯誤時自動匯出 C
 python3 main.py --fullscreen --port /dev/ttyUSB0 --data-dir /home/pi/PIMEX/data --diagnostics-dir /home/pi/PIMEX/diagnostics
 ```
 
-**本版以記錄與診斷為主，不新增 ESP32 握手命令。** 串口成功開啟後顯示「等待主板版本」；收到 `FW_VERSION: 028` 才允許開始實機 CV。不傳送 ACK／READY／版本查詢，不要求主板改成每 10 ms 重送。收到主板重新開機訊息時清除原版本確認，量測中仍走既有故障處理。重複版本訊息會完整送入診斷佇列，介面合併連續重複的狀態文字。若主板只送一次且發生在串口開啟之前，Pi 無法補回該訊息，仍須保持連線後重啟主板。
+**目前實機採三段握手，並保留完整診斷。** 開埠後等待完整 `FW_VERSION: 028`；Pi 立即回 `FW_ACK 028`，等待主板 `READY 028` 才解鎖 Start。等待中每隔至少 500 ms 重送 ACK，從首次有效版本起最多等待 8 秒；重複 FW 不延長期限。逾時後停止重試、保持鎖定，需重新連線；不會以只有版本回覆的舊流程放行。詳細格式與主板重啟處理見 [握手協定](deploy/HANDSHAKE.md)。
 
 診斷包含主機時間與單調計時、串口設定／開關／錯誤、RX 原始位元組（十六進位）、解析前文字行、版本接收、TX 排入佇列／實際寫出位元組數、量測狀態及批次資訊。無效字元與尚未成行的資料仍可從原始 RX 查到。TX 寫出不代表 ESP32 已收到或接受命令；RX bytes 與文字行是同一份資料的不同表示，不可重複計為樣本。
 
@@ -238,6 +240,8 @@ python -m pytest -q
 
 測試涵蓋完整現有紀錄、UART 拆包／黏包、XY 對應、浮點數與非法資料、設定確認順序、多欄排程、中止／逾時、重新開機、磁碟寫入失敗、截斷紀錄、CA 模擬、CSV 重存及 800×600／800×480 UI 完整操作流程。通過軟體測試不等於完成設備驗收；實際電壓／電流換算、UART 換行、停止回覆、韌體時序與 RTC 仍須連接設備確認。
 
-診斷測試另涵蓋量測前原始 UART、重複版本不新增命令、快照與歷史匯出、佇列溢位、輪替、診斷寫入失敗，以及模擬裝置移除／取消／空間不足；也確認匯出時模擬量測仍可完成。實際 USB 拔插、Pi 上的效能及現場 ESP32 時序仍須在更新部署後驗證。
+診斷測試另涵蓋量測前原始 UART、握手事件保存、快照與歷史匯出、佇列溢位、輪替、診斷寫入失敗，以及模擬裝置移除／取消／空間不足；也確認匯出時模擬量測仍可完成。握手測試涵蓋 READY 門檻、版本／格式驗證、LF／CRLF 拆包、ACK 重送、固定逾時、遲到 READY、斷線與主板重新宣告版本。實際 USB 拔插、Pi 上的效能及現場 ESP32 時序仍須在更新部署後驗證。
 
 2026-11-23 本機驗證結果：`40 passed`，包含匯出期間仍可停止量測；此結果不代表新版已安裝到 Pi。
+
+2026-11-28 加入三段握手後，本機驗證結果：`68 passed`。ESP32 韌體與 Pi 現場部署／聯調尚待執行。

@@ -43,7 +43,7 @@ class LineFramer:
         return result
 
 
-def parse_line(raw: str) -> Event:
+def parse_line(raw: str, *, strict_handshake: bool = False) -> Event:
     # Existing evidence includes human annotations; raw is preserved unchanged.
     line = ANSI.sub("", raw).split("<--", 1)[0].strip()
     m = DATA.fullmatch(line)
@@ -59,9 +59,17 @@ def parse_line(raw: str) -> Event:
         return Event("sample", sample)
     if line.startswith("XS_FUD ("):
         return Event("invalid", raw)
-    m = re.fullmatch(r"FW_VERSION:\s*(\S+)", line)
+    # Live handshakes must be complete protocol lines, not annotated debug text.
+    # Replay still accepts the human annotations in the historical fixture.
+    handshake_line = raw.strip(" \t") if strict_handshake else line
+    m = re.fullmatch(r"FW_VERSION:[ \t]*(\S+)", handshake_line)
     if m:
         return Event("firmware", m[1])
+    m = re.fullmatch(r"READY[ \t]+(\S+)", handshake_line)
+    if m:
+        return Event("ready", m[1])
+    if strict_handshake and re.match(r"(?:FW_VERSION|READY)\b", handshake_line):
+        return Event("handshake_invalid", raw)
     if line.startswith("ESP-ROM:") or re.match(r"rst:0x", line):
         return Event("boot", line)
     if line == "APPCFG_RST OK":

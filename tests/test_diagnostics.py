@@ -76,7 +76,7 @@ class Board(Transport):
         self.commands.append(command)
 
 
-def test_version_status_sends_no_new_commands_and_boot_clears_ready(qapp, tmp_path):
+def test_handshake_is_logged_and_boot_clears_ready(qapp, tmp_path):
     recorder = Diagnostics(tmp_path / "diagnostics")
     controller = Controller(tmp_path / "data", diagnostics=recorder)
     board = Board()
@@ -87,18 +87,24 @@ def test_version_status_sends_no_new_commands_and_boot_clears_ready(qapp, tmp_pa
     assert not controller.ready and "不支援" in controller.connection_text
     for _ in range(100):
         board.line.emit("FW_VERSION: 028")
+    assert not controller.ready
+    assert board.commands == ["FW_ACK 028"]
+    board.line.emit("READY 028")
     assert controller.ready
-    assert board.commands == []  # No invented ACK, READY, query or measurement command.
     board.line.emit("ESP-ROM:esp32s3-20210327")
     assert not controller.ready
     board.line.emit("FW_VERSION: 028")
+    assert not controller.ready
+    board.line.emit("READY 028")
     controller.start("CV", CVConfig(), RGB(), {Well(0, y) for y in range(8)})
-    assert board.commands == ["APPCFG_RST 15 2500 -2500 1024"]
+    assert board.commands == ["FW_ACK 028", "FW_ACK 028", "APPCFG_RST 15 2500 -2500 1024"]
     assert controller.batch.settings_reply["diagnostics_session"] == recorder.session_id
     controller.close()
     recorder.close()
     snap = recorder.snapshot(recorder.session_id)
     assert sum(e["kind"] == "firmware_received" for e in rows(snap)) == 102
+    assert sum(e["kind"] == "handshake_ack" for e in rows(snap)) == 2
+    assert sum(e["kind"] == "handshake_ready" for e in rows(snap)) == 2
     recorder.release(snap)
 
 
@@ -209,8 +215,9 @@ def test_diagnostic_disk_failure_does_not_block_controller(qapp, tmp_path):
     controller = Controller(tmp_path / "data", diagnostics=recorder)
     controller.connect_transport(board)
     board.line.emit("FW_VERSION: 028")
+    board.line.emit("READY 028")
     controller.start("CV", CVConfig(), RGB(), {Well(0, y) for y in range(8)})
-    assert board.commands == ["APPCFG_RST 15 2500 -2500 1024"]
+    assert board.commands == ["FW_ACK 028", "APPCFG_RST 15 2500 -2500 1024"]
     assert not controller.storage_failed
     assert not controller.hardware_uncertain
     controller.close()

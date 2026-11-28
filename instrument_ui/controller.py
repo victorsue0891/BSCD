@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PyQt6.QtCore import QElapsedTimer, QObject, QTimer, pyqtSignal
 
 from .domain import Batch, CAConfig, CVConfig, RGB, Well
 from .protocol import parse_line, scan_command
@@ -10,6 +10,8 @@ from .transports import DemoTransport, ReplayTransport, Transport
 
 
 ACTIVE = {"configuring", "await_start", "running", "stopping", "replaying", "between_columns"}
+HANDSHAKE_RETRY_MS = 500
+HANDSHAKE_TIMEOUT_MS = 8000
 
 
 class Controller(QObject):
@@ -26,6 +28,14 @@ class Controller(QObject):
         self.batch: Batch | None = None
         self.store: SessionStore | None = None
         self.firmware = "unknown"
+        self.handshake_state = "disconnected"
+        self.handshake_reason = ""
+        self.handshake_attempts = 0
+        self.handshake_elapsed = QElapsedTimer()
+        self.handshake_ack_elapsed = QElapsedTimer()
+        self.handshake_timer = QTimer(self)
+        self.handshake_timer.setInterval(HANDSHAKE_RETRY_MS)
+        self.handshake_timer.timeout.connect(self._handshake_tick)
         self.columns = []
         self.current_wells = set()
         self.config_ok = False
@@ -61,13 +71,114 @@ class Controller(QObject):
             return "串口已開啟 · 等待主板版本"
         if self.firmware != "028":
             return f"版本不支援 · FW {self.firmware}"
-        return "已收到主板版本 · FW 028"
+        if self.handshake_state == "ready":
+            return "握手完成 · READY 028"
+        if self.handshake_state in ("timeout", "failed"):
+            return f"握手失敗 · {self.handshake_reason}"
+        return "已收到 FW 028 · 等待 READY 028"
 
     @property
     def ready(self):
         return bool(self.transport and self.transport.connected and not self.hardware_uncertain
                     and (self.transport.source == "demo" or
-                         (self.transport.source == "serial" and self.firmware == "028")))
+                         (self.transport.source == "serial" and self.firmware == "028"
+                          and self.handshake_state == "ready")))
+
+    def _handshake_state(self, state, reason=""):
+        if state != "wait_ready":
+            self.handshake_timer.stop()
+        changed = (state, reason) != (self.handshake_state, self.handshake_reason)
+        self.handshake_state, self.handshake_reason = state, reason
+        if changed:
+            self.diagnostic("handshake_state", state=state, reason=reason, firmware=self.firmware)
+            self.changed.emit()
+
+    def _handshake_tick(self):
+        if self.handshake_state != "wait_ready":
+            return
+        if not self.transport or not self.transport.connected or self.hardware_uncertain:
+            self._handshake_state("failed", "串口已斷線，請重新連線")
+            return
+        if self.handshake_elapsed.elapsed() >= HANDSHAKE_TIMEOUT_MS:
+            self.diagnostic("handshake_timeout", attempts=self.handshake_attempts,
+                            elapsed_ms=self.handshake_elapsed.elapsed())
+            self._handshake_state("timeout", "等待 READY 逾時，請重新連線")
+            self.log_line.emit("握手逾時：未收到 READY 028；Start 保持鎖定，請重新連線後再試。")
+            return
+        if (self.handshake_ack_elapsed.isValid()
+                and self.handshake_ack_elapsed.elapsed() < HANDSHAKE_RETRY_MS):
+            return
+        self.handshake_ack_elapsed.start()
+        self.handshake_attempts += 1
+        self.diagnostic("handshake_ack", command="FW_ACK 028", attempt=self.handshake_attempts)
+        self.log_line.emit("> FW_ACK 028")
+        # This command precedes a measurement batch; the diagnostic UART stream
+        # records it independently of the previous batch's measurement journal.
+        try:
+            self.transport.send("FW_ACK 028")
+        except (OSError, ValueError) as exc:
+            self.fault(f"握手確認傳送失敗：{exc}")
+
+    def _receive_firmware(self, version):
+        self.diagnostic("firmware_received", firmware=version, supported=version == "028")
+        serial = self.transport and self.transport.source == "serial"
+        if not serial:
+            changed = self.firmware != version
+            self.firmware = version
+            if self.batch and self.busy:
+                self.batch.firmware = version
+            if changed:
+                self.changed.emit()
+            return
+        if not self.transport.connected or self.hardware_uncertain:
+            self.diagnostic("handshake_ignored", line=f"FW_VERSION: {version}", reason="not_connected_or_faulted")
+            return
+        if self.busy:
+            self.fault("量測期間主板重新宣告版本；請確認主板狀態並重新握手")
+            return
+        # A failed attempt is latched until reconnect or an observed idle boot.
+        if self.handshake_state in ("timeout", "failed"):
+            self.diagnostic("handshake_ignored", line=f"FW_VERSION: {version}", reason="reconnect_required")
+            return
+        self.firmware = version
+        if version != "028":
+            self._handshake_state("unsupported", "主板版本不支援")
+            return
+        if self.handshake_state == "wait_ready":
+            # Repeated announcements neither flood ACKs nor extend the deadline.
+            self._handshake_tick()
+            return
+        self.handshake_attempts = 0
+        self.handshake_elapsed.start()
+        self.handshake_ack_elapsed.invalidate()
+        self._handshake_state("wait_ready")
+        self.handshake_timer.start()
+        self._handshake_tick()
+
+    def _receive_ready(self, version):
+        if not self.transport or self.transport.source != "serial":
+            return  # Demo and replay never participate in a live handshake.
+        if not self.transport.connected or self.hardware_uncertain:
+            self.diagnostic("handshake_ignored", line=f"READY {version}", reason="not_connected_or_faulted")
+            return
+        if self.handshake_state == "ready" and version == "028":
+            self.diagnostic("handshake_ignored", line="READY 028", reason="duplicate_ready")
+            return
+        if self.handshake_state not in ("wait_ready", "ready") or not self.handshake_attempts:
+            self.diagnostic("handshake_ignored", line=f"READY {version}", reason="no_pending_ack")
+            return
+        if version != "028" or self.firmware != "028":
+            if self.busy:
+                self.fault("量測期間收到不相符的 READY 版本")
+            else:
+                self._handshake_state("failed", f"READY {version} 版本不相符，請重新連線")
+            return
+        if self.handshake_elapsed.elapsed() >= HANDSHAKE_TIMEOUT_MS:
+            self._handshake_tick()  # Late READY must not bypass the fixed deadline.
+            return
+        self.diagnostic("handshake_ready", firmware=version, attempts=self.handshake_attempts,
+                        elapsed_ms=self.handshake_elapsed.elapsed())
+        self._handshake_state("ready")
 
     def connect_transport(self, transport: Transport):
         if self.busy or self.hardware_uncertain:
@@ -75,6 +186,8 @@ class Controller(QObject):
         self.disconnect()
         self.transport = transport
         self.firmware = "unknown"
+        self.handshake_attempts = 0
+        self._handshake_state("wait_version" if transport.source == "serial" else "disconnected")
         self.diagnostic("connection_attempt", source=transport.source)
         transport.diagnostic.connect(self._transport_diagnostic)
         transport.line.connect(self.receive)
@@ -84,8 +197,12 @@ class Controller(QObject):
             transport.open()
         except Exception:
             transport.close()
+            transport.line.disconnect(self.receive)
+            transport.error.disconnect(self.fault)
+            transport.finished.disconnect(self._transport_finished)
             transport.diagnostic.disconnect(self._transport_diagnostic)
             self.transport = None
+            self._handshake_state("disconnected")
             raise
         self.diagnostic("connection_open", source=transport.source, firmware=self.firmware)
         self.changed.emit()
@@ -93,6 +210,8 @@ class Controller(QObject):
     def disconnect(self):
         if self.busy:
             raise ValueError("量測中不能切換連線")
+        self._handshake_state("disconnected")
+        self.handshake_attempts = 0
         if self.transport:
             self.transport.close()
             self.transport.line.disconnect(self.receive)
@@ -119,8 +238,8 @@ class Controller(QObject):
         if self.transport.source == "serial":
             if mode == "CA":
                 raise ValueError("CA 實機命令、電壓及資料格式待確認；目前提供模擬操作")
-            if self.firmware != "028":
-                raise ValueError("尚未收到 FW_VERSION: 028；請等待設備開機回覆或重新連線")
+            if not self.ready:
+                raise ValueError("握手尚未完成；需收到 FW_VERSION: 028、送出 FW_ACK 028，並收到 READY 028")
             for x in {w.x for w in selected}:
                 if {w.y for w in selected if w.x == x} != set(range(8)):
                     raise ValueError("FW 028 尚無部分選孔契約；實機請選完整欄（8 孔）")
@@ -174,6 +293,8 @@ class Controller(QObject):
         self.batch = batch
         if self.diagnostics:
             batch.settings_reply["diagnostics_session"] = self.diagnostics.session_id
+        if batch.source == "serial":
+            batch.settings_reply["handshake"] = {"state": self.handshake_state, "version": self.firmware}
         batch.well_states = {w: "queued" for w in batch.selected}
         self.storage_failed = False
         self.recovery_exported = False
@@ -210,7 +331,7 @@ class Controller(QObject):
     def receive(self, raw: str):
         self.diagnostic("uart_rx_line", line=raw,
                         source=self.transport.source if self.transport else "unknown")
-        event = parse_line(raw)
+        event = parse_line(raw, strict_handshake=bool(self.transport and self.transport.source == "serial"))
         if event.kind in ("invalid", "error"):
             self.diagnostic("protocol_error", line=raw, category=event.kind)
         if self.store and not self.storage_failed:
@@ -226,17 +347,18 @@ class Controller(QObject):
         if event.kind not in ("sample", "log"):
             self.log_line.emit(raw)
         if event.kind == "firmware":
-            version_changed = self.firmware != event.value
-            self.firmware = event.value
-            self.diagnostic("firmware_received", firmware=self.firmware,
-                            supported=self.firmware == "028")
-            if self.batch and self.busy:
-                self.batch.firmware = self.firmware
-            if version_changed:
-                self.changed.emit()
+            self._receive_firmware(event.value)
+            return
+        if event.kind == "ready":
+            self._receive_ready(event.value)
+            return
+        if event.kind == "handshake_invalid":
+            self.diagnostic("handshake_ignored", line=raw, reason="invalid_format")
             return
         if event.kind == "boot" and self.transport and self.transport.source == "serial":
             self.firmware = "unknown"
+            self.handshake_attempts = 0
+            self._handshake_state("wait_version")
             self.diagnostic("board_boot", line=raw)
             self.changed.emit()
         if not self.busy:
@@ -345,6 +467,8 @@ class Controller(QObject):
 
     def fault(self, reason: str):
         self.diagnostic("fault", reason=reason, busy=self.busy)
+        if self.transport and self.transport.source == "serial":
+            self._handshake_state("failed", reason)
         if not self.busy:
             if self.transport and self.transport.source == "serial":
                 self.hardware_uncertain = True
@@ -404,6 +528,8 @@ class Controller(QObject):
         self.disconnect()
 
     def close(self):
+        self.handshake_timer.stop()
+        self.handshake_state = "disconnected"
         self.timeout.stop()
         if self.transport:
             self.transport.close()

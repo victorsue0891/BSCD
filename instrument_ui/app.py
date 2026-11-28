@@ -142,7 +142,7 @@ class MainWindow(ReferenceScreens, QMainWindow):
                 self.startup_serial_error = message
             return
         self.cancel_startup_serial()
-        message = f"串口已開啟：{port} · 115200 / 8N1 / {ending} · 等待主板版本 FW_VERSION: 028"
+        message = f"串口已開啟：{port} · 115200 / 8N1 / {ending} · {self.controller.connection_text}"
         self.status_text.setText(message)
         self.log(message)
 
@@ -162,7 +162,7 @@ class MainWindow(ReferenceScreens, QMainWindow):
         ending.addItems(["LF", "CRLF"])
         form.addRow("送出換行", ending)
         layout.addLayout(form)
-        layout.addWidget(label("連線後請等待 FW_VERSION: 028。換行格式需依實機確認。", "muted"))
+        layout.addWidget(label("需完成 FW_VERSION: 028 → FW_ACK 028 → READY 028 握手。換行格式需依實機確認。", "muted"))
         def connect_serial():
             try:
                 port = ports.currentText().strip()

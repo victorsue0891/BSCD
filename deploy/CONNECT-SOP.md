@@ -2,6 +2,8 @@
 
 適用於目前這台已安裝 PIMEX 的 Raspberry Pi：帳號 `pi`、Wayland 桌面、程式路徑 `/home/pi/Photoelectromagnetic-electrochemical`、使用者服務 `pimex.service`、ESP32 `/dev/ttyUSB0`。本文件提供操作流程，並不表示已替遠端 Pi 執行更新。
 
+**部署前先確認 ESP32 已支援新版握手：`FW_VERSION: 028 → FW_ACK 028 → READY 028`。** 2026-11-28 起，Pi 不再以收到版本就允許開始實機 CV；舊韌體需同步修改。請先閱讀 [雙方握手協定](HANDSHAKE.md)，保留舊版以便配套還原。
+
 全程透過 Connect 操作 Pi，由 **Pi 自己從公開 GitHub repository 下載程式**，不需要 Windows SSH／SCP，也不需要在 Pi 登入 GitHub 或安裝 gh CLI。Pi 仍須能連上 GitHub 與 apt 套件來源。
 
 流程：**確認量測停止 → 停止服務 → 安裝套件 → 下載並測試 → 備份與替換 → 啟動與驗證**。每個指令區塊依序執行；發生錯誤就停在該步，不要繼續貼下一步。括號包住的區塊請完整貼上，`set -eu` 會在失敗時停止該區塊。
@@ -81,7 +83,7 @@ tmux new-session -A -s bscd-deploy
 )
 ```
 
-目前程式有 **40 項測試**；預期全部通過，最後看到 `TESTED CANDIDATE:`。後續版本測試數可能增加。此測試使用離屏 UI，不會開啟真實 ESP32 串口。公開 repository 正常 clone 不需 GitHub 帳密；若下載或測試失敗，不要繼續替換。
+目前程式有 **68 項測試**；預期全部通過，最後看到 `TESTED CANDIDATE:`。後續版本測試數可能增加。此測試使用離屏 UI，不會開啟真實 ESP32 串口。公開 repository 正常 clone 不需 GitHub 帳密；若下載或測試失敗，不要繼續替換。
 
 只有這一步成功後才做第 5 步。若此時決定暫緩，舊目錄尚未變更，可依第 6 步啟動舊服務。
 
@@ -171,7 +173,7 @@ ls -l /dev/ttyUSB0
 在 Screen sharing 確認：
 
 - PIMEX 全螢幕首頁可見，按鈕可操作。
-- 尚未收到版本時顯示「等待主板版本」；收到 `FW_VERSION: 028` 才允許開始實機 CV。主板若在 Pi 開啟串口之前只送過一次版本，仍需在確認沒有量測後重新啟動主板；此次更新沒有加入 ACK 或版本查詢指令。
+- 尚未收到版本時顯示「等待主板版本」；收到 `FW_VERSION: 028` 後 Pi 送 `FW_ACK 028`，顯示等待 READY。只有收到 `READY 028`、顯示「握手完成」後才允許開始實機 CV。等待 8 秒仍無 READY 時保持鎖定，需重新連線；主板若已停止版本廣播，需先確認沒有量測，再讓主板重新啟動廣播。
 - 開啟「通訊紀錄」可見本次／歷史紀錄及匯出功能。沒有 USB 時，可先選 `/home/pi` 測試 ZIP 匯出；正式 USB／SD 卡驗收需裝置實際插入並掛載。
 - 實機串口與量測仍需現場確認。這次更新不會自動開始量測，也不啟用 CA 實機流程。
 

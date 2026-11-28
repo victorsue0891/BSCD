@@ -21,6 +21,8 @@ class FakeSerial(Transport):
 
     def send(self, command):
         self.commands.append(command)
+        if command == "FW_ACK 028":
+            self.line.emit("READY 028")
 
 
 @pytest.fixture
@@ -28,6 +30,9 @@ def rig(qapp, tmp_path):
     controller = Controller(tmp_path)
     transport = FakeSerial()
     controller.connect_transport(transport)
+    assert controller.ready
+    assert transport.commands == ["FW_ACK 028"]
+    transport.commands.clear()  # The following cases exercise measurement commands.
     yield controller, transport
     controller.close()
 
