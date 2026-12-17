@@ -6,7 +6,8 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QFileDialog, QPushButton
 
 from instrument_ui.app import MainWindow, STYLE
-from instrument_ui.domain import Batch, CVConfig, RGB, Sample, Well, demo_ranking
+from instrument_ui import widgets
+from instrument_ui.domain import Batch, CAConfig, CVConfig, RGB, Sample, Well, demo_ranking
 from instrument_ui.storage import SessionStore
 from instrument_ui.widgets import ResultPage
 
@@ -20,10 +21,68 @@ def test_export_keeps_cycles_raw_values_and_unique_names(tmp_path):
     assert first != second
     rows = list(csv.DictReader(next(first.glob("*.csv")).open(encoding="utf-8-sig")))
     assert [r["cycle"] for r in rows] == ["1", "2"]
+    assert rows[0]["vre_raw"] == "1"
+    assert float(rows[0]["voltage_v"]) == -2.490234375
     assert rows[0]["avg_raw"] == "-0.2"
     assert rows[0]["raw_line"] == "raw 1"
-    assert json.loads((first / "metadata.json").read_text(encoding="utf-8"))["units"]["AVG"] is None
+    units = json.loads((first / "metadata.json").read_text(encoding="utf-8"))["units"]
+    assert units == {"VRE": "step", "voltage_v": "V", "AVG": None, "T": None}
     store.close()
+
+
+@pytest.mark.parametrize("resolution", [256, 512, 1024])
+def test_cv_scan_voltage_uses_configured_limits_in_both_directions(resolution):
+    config = CVConfig(lower_mv=-700, upper_mv=1300, resolution=resolution)
+    half = resolution // 2
+    steps = [0, half // 2, half, half, half // 2, 0]
+    assert [config.voltage_v(vre) for vre in steps] == [-0.7, 0.3, 1.3, 1.3, 0.3, -0.7]
+
+
+def test_partial_cv_plot_and_csv_use_same_voltage_scale(qapp, tmp_path, monkeypatch):
+    well = Well(5, 0)
+    batch = Batch("CV", "serial", {well}, CVConfig(), RGB(), state="interrupted")
+    batch.samples[well] = [Sample(well, 1, 1, step, 3.5, step, f"VRE={step}") for step in (0, 256)]
+    store = SessionStore(tmp_path, batch)
+    path = store.export()
+    store.close()
+    with next(path.glob("*.csv")).open(encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    assert [float(row["voltage_v"]) for row in rows] == [-2.5, 0.0]
+
+    labels = {}
+    paths = []
+
+    class RecordingPainter(widgets.QPainter):
+        def drawText(self, rect, flags, text):
+            labels[text] = rect.center().x()
+            super().drawText(rect, flags, text)
+
+        def drawPath(self, path):
+            paths.append(path.currentPosition().x())
+            super().drawPath(path)
+
+    monkeypatch.setattr(widgets, "QPainter", RecordingPainter)
+    plot = widgets.CurveWidget(batch, well)
+    plot.grab()
+    assert "Voltage (V)" in labels and "AVG（原始值）" in labels
+    assert {"-2.5", "-1.5", "-0.5", "0.5", "1.5", "2.5"} <= labels.keys()
+    assert paths[-1] == pytest.approx((labels["-2.5"] + labels["2.5"]) / 2)
+
+
+@pytest.mark.parametrize("mode,source,config", [
+    ("CV", "replay", CVConfig()), ("CA", "demo", CAConfig()),
+])
+def test_export_without_scan_settings_keeps_raw_data(tmp_path, mode, source, config):
+    well = Well(0, 0)
+    batch = Batch(mode, source, {well}, config, RGB())
+    batch.samples[well] = [Sample(well, 1, 1, 42, 3.5, 123, "raw")]
+    store = SessionStore(tmp_path, batch)
+    path = store.export()
+    store.close()
+    with next(path.glob("*.csv")).open(encoding="utf-8-sig") as f:
+        row = next(csv.DictReader(f))
+    assert "voltage_v" not in row and row["vre_raw"] == "42"
+    assert "voltage_v" not in batch.metadata()["units"]
 
 
 def test_demo_ranking_has_no_hardware_claims():
@@ -77,6 +136,9 @@ def test_touch_layout_rgb_mapping_and_full_workflow(qapp, tmp_path, height):
     assert w.pages.currentWidget() is w.result_page
     assert w.result_page.plot.batch is w.display_batch
     assert w.result_page.plot.well == well
+    config = w.display_batch.voltage_config
+    samples = w.display_batch.samples[well]
+    assert [config.voltage_v(samples[i].vre) for i in (0, 64, 128, -1)] == [-2.5, 0, 2.5, -2.5]
     exported = []
     w.export_data = exported.append
     next(b for b in w.result_page.findChildren(QPushButton) if b.text() == "Save data").click()

@@ -137,7 +137,7 @@ python3 main.py --replay RefTxt1006.txt
 | 對應問題 | 實作決策／限制 |
 |---|---|
 | N01、N06 | CV 階數暫列 256／512／1024；初始／Reset 為 15 mV/s、+2.5／−2.5 V、1024，採最新成功案例。256／512、非對稱範圍仍需實機驗證。 |
-| N02～N04 | VRE、AVG、T **保留原值**；曲線與 CSV 不擅自標成 V、A、mA、秒或毫秒。參數輸入的 V／mV/s 與量測原值分開處理。 |
+| N02～N04 | 保留 VRE、AVG、T 原值。實機與模擬 CV 的 X 軸依當批設定換算為掃描電壓，Y 軸仍用 AVG 原值。 |
 | N07、N08 | 不傳選填 VREF／INCR，不由 Pi 重建掃描階碼或時序。 |
 | N13、N14 | 實機只允許完整欄；循環命令值固定 1，逐欄執行。固定 1 是暫定實作決策，不是已確認需求。 |
 | N15 | Start 送 APPCFG_RST；收到 OK、REAL_STEP／STEP_TIME 及 APPVREF_RST／APPVBASE_RST 後才送 VRE_XSCAN_FUD。 |
@@ -164,7 +164,7 @@ python3 main.py --demo --data-dir /home/pi/pimex-data
 ```text
 YYYYMMDDhhmmss_CV_<batch_id>/
   uart.jsonl                    # 主機時間、RX/TX、原始訊息；逐行 flush
-  metadata.json                 # 設定、來源、FW、狀態、孔位、原始單位待確認
+  metadata.json                 # 設定、來源、FW、狀態、孔位、欄位單位
   YYYYMMDDhhmmss_export_<unique>/
     YYYYMMDDhhmmss_6A.csv        # 此孔所有循環、原始數值與原始量測行
     ...
@@ -174,6 +174,16 @@ YYYYMMDDhhmmss_CV_<batch_id>/
 時間使用 **Asia/Taipei（UTC+8）**，取批次開始時間；每次另存建立新目錄，避免同秒重名或重存覆寫。程式讀取 Linux 系統時間，DS3231 須由作業系統完成校時／同步；本程式不自行存取 I²C RTC。
 
 RX/TX 在量測中持續寫入；正常結束、中止及錯誤時自動匯出 CSV。異常斷電後可查看 `uart.jsonl` 已落盤的內容；逐行 flush 不等於斷電保證，尚未提供啟動後自動恢復歷史批次功能。紀錄重播目前接受原始 `.txt`／`.log` 的 FW 028 文字輸出。
+
+### CV 曲線與電壓欄位
+
+實機與模擬 CV 的 X 軸顯示 `Voltage (V)`。CSV 保留 `vre_raw`、`avg_raw`、`t_raw` 和 `raw_line` 等原有欄位，在最後新增 `voltage_v`。此欄是依當批設定計算的掃描電壓，不能用來驗證硬體實際輸出電壓。
+
+```text
+voltage_v = (lower_mv + vre_raw × (upper_mv − lower_mv) / (resolution / 2)) / 1000
+```
+
+例如設定 −2.5 至 +2.5 V、1024 階，VRE 由 0 → 256 → 512 → 256 → 0 對應 −2.5 → 0 → +2.5 → 0 → −2.5 V。中途停止仍沿用當批設定。文字重播缺少可靠的原始設定，維持 VRE 原值；CA 仍以 T 為橫軸。這兩種情況不新增電壓欄位。詳見 [MB 與 Pi 繪圖對照](deploy/MB-PI-PROTOCOL.md)。
 
 若儲存失敗，停止排程並保留記憶體資料，畫面顯示錯誤；需 Save data 到可寫入的位置後才可清除或離開。外接 USB 可直接在 Save data 對話框選擇已掛載目錄。
 
@@ -240,10 +250,12 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-測試涵蓋完整現有紀錄、UART 拆包／黏包、XY 對應、浮點數與非法資料、設定確認順序、多欄排程、中止／逾時、重新開機、磁碟寫入失敗、截斷紀錄、CA 模擬、CSV 重存及 800×600／800×480 UI 完整操作流程。通過軟體測試不等於完成設備驗收；實際電壓／電流換算、UART 換行、停止回覆、韌體時序與 RTC 仍須連接設備確認。
+測試涵蓋完整現有紀錄、CV 掃描電壓換算、UART 拆包／黏包、XY 對應、浮點數與非法資料、設定確認順序、多欄排程、中止／逾時、重新開機、磁碟寫入失敗、截斷紀錄、CA 模擬、CSV 重存及 800×600／800×480 UI 完整操作流程。硬體實際輸出電壓、電流校正、UART 換行、停止回覆、韌體時序與 RTC 仍須連接設備確認。
 
 診斷測試另涵蓋量測前原始 UART、握手事件保存、快照與歷史匯出、佇列溢位、輪替、診斷寫入失敗，以及模擬裝置移除／取消／空間不足；也確認匯出時模擬量測仍可完成。握手測試涵蓋 READY 門檻、版本／格式驗證、LF／CRLF 拆包、ACK 重送、固定逾時、遲到 READY、斷線與主板重新宣告版本。實際 USB 拔插、Pi 上的效能及現場 ESP32 時序仍須在更新部署後驗證。
 
 2026-11-23 本機驗證結果：`40 passed`，包含匯出期間仍可停止量測；此結果不代表新版已安裝到 Pi。
 
 2026-11-28 加入三段握手後，本機驗證結果：`68 passed`。ESP32 韌體與 Pi 現場部署／聯調尚待執行。
+
+2026-12-17 加入 CV 掃描電壓顯示與 CSV 匯出後，本機測試 `74 passed`。另以 `RefTxt1006.txt` 註記的設定核對 8 孔共 8,208 筆樣本，確認往返掃描對應相同電壓。

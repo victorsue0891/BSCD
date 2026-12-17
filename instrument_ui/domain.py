@@ -52,6 +52,11 @@ class CVConfig:
         self.validate()
         return f"APPCFG_RST {self.slope} {self.upper_mv} {self.lower_mv} {self.resolution}"
 
+    def voltage_v(self, vre: float) -> float:
+        """Nominal scan voltage. Both sweep directions use the same VRE index."""
+        mv = self.lower_mv + vre * (self.upper_mv - self.lower_mv) / (self.resolution // 2)
+        return mv / 1000
+
 
 @dataclass(frozen=True)
 class CAConfig:
@@ -108,7 +113,17 @@ class Batch:
     samples: dict[Well, list[Sample]] = field(default_factory=dict)
     well_states: dict[Well, str] = field(default_factory=dict)
 
+    @property
+    def voltage_config(self) -> CVConfig | None:
+        # Text replay uses a placeholder CVConfig, not the original scan limits.
+        if self.mode == "CV" and self.source in ("serial", "demo") and isinstance(self.config, CVConfig):
+            return self.config
+        return None
+
     def metadata(self) -> dict:
+        units = {"VRE": None, "AVG": None, "T": None}
+        if self.voltage_config:
+            units.update(VRE="step", voltage_v="V")
         return {
             "schema_version": 1, "batch_id": self.id, "mode": self.mode,
             "source": self.source, "started_at": self.started_at,
@@ -119,7 +134,7 @@ class Batch:
             "config": asdict(self.config), "rgb": asdict(self.rgb),
             "settings_reply": self.settings_reply,
             "repeat_command_value": 1,
-            "units": {"VRE": None, "AVG": None, "T": None},
+            "units": units,
             "note": "原始值未校正；END 僅代表收到批次結束，未保證資料完整性。模擬曲線及分色僅供展示。",
         }
 

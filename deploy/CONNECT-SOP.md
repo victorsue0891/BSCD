@@ -83,7 +83,7 @@ tmux new-session -A -s bscd-deploy
 )
 ```
 
-目前程式有 **68 項測試**；預期全部通過，最後看到 `TESTED CANDIDATE:`。後續版本測試數可能增加。此測試使用離屏 UI，不會開啟真實 ESP32 串口。公開 repository 正常 clone 不需 GitHub 帳密；若下載或測試失敗，不要繼續替換。
+測試數量隨版本變動，預期全部通過，最後看到 `TESTED CANDIDATE:`。此測試使用離屏 UI，不會開啟真實 ESP32 串口。公開 repository 正常 clone 不需 GitHub 帳密。若下載或測試失敗，不要繼續替換。
 
 只有這一步成功後才做第 5 步。若此時決定暫緩，舊目錄尚未變更，可依第 6 步啟動舊服務。
 

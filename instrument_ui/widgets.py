@@ -134,9 +134,13 @@ class CurveWidget(QWidget):
         cycles = sorted({s.cycle for s in samples})[:self.visible_cycles]
         samples = [s for s in samples if s.cycle in cycles]
         ca = self.batch and self.batch.mode == "CA"
+        config = self.batch.voltage_config if self.batch else None
+        xlabel = "T（原始值）" if ca else "VRE（原始值）"
+        if config:
+            xlabel = "Voltage (V)"
         p.setPen(QColor("#596478"))
         p.drawText(QRectF(rect.left(), self.height() - 30, rect.width(), 24), Qt.AlignmentFlag.AlignCenter,
-                   "T（原始值）" if ca else "VRE（原始值）")
+                   xlabel)
         p.save()
         p.translate(16, rect.center().y())
         p.rotate(-90)
@@ -145,9 +149,16 @@ class CurveWidget(QWidget):
         if not samples:
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "量測資料將顯示於此")
             return
-        xs = [s.tick if ca else s.vre for s in samples]
+        if config:
+            xs = [config.voltage_v(s.vre) for s in samples]
+            # Show the full programmed sweep even when acquisition stopped early.
+            xmin = min(config.lower_mv / 1000, min(xs))
+            xmax = max(config.upper_mv / 1000, max(xs))
+        else:
+            xs = [s.tick if ca else s.vre for s in samples]
+            xmin, xmax = min(xs), max(xs)
         ys = [s.avg for s in samples]
-        xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
+        ymin, ymax = min(ys), max(ys)
         dx = xmax - xmin or 1
         dy = ymax - ymin or max(abs(ymin) * 0.1, 1e-6)
         ymin -= dy * 0.05
@@ -155,6 +166,9 @@ class CurveWidget(QWidget):
         dy = ymax - ymin
         for i in range(6):
             xvalue = xmin + dx * i / 5
+            if config:
+                # Avoid displaying a floating-point residual at the zero volt tick.
+                xvalue = round(xvalue, 12)
             yvalue = ymax - dy * i / 5
             p.drawText(QRectF(rect.left() + rect.width() * i / 5 - 35, rect.bottom() + 5, 70, 22),
                        Qt.AlignmentFlag.AlignCenter, f"{xvalue:.4g}")
@@ -166,8 +180,9 @@ class CurveWidget(QWidget):
             path = QPainterPath()
             first = True
             previous_tick = None
-            for sample in (s for s in samples if s.cycle == cycle):
-                xvalue = sample.tick if ca else sample.vre
+            for sample, xvalue in zip(samples, xs):
+                if sample.cycle != cycle:
+                    continue
                 point = QPointF(rect.left() + (xvalue - xmin) / dx * rect.width(),
                                 rect.bottom() - (sample.avg - ymin) / dy * rect.height())
                 if first or (previous_tick is not None and sample.tick < previous_tick):

@@ -38,14 +38,21 @@ class SessionStore:
         root = Path(destination) if destination is not None else self.path
         root.mkdir(parents=True, exist_ok=True)
         output = Path(tempfile.mkdtemp(prefix=f"{self.stamp}_export_", dir=root))
+        config = self.batch.voltage_config
+        columns = ["well", "x", "y", "cycle", "total_cycles", "vre_raw", "avg_raw", "t_raw", "raw_line"]
+        if config:
+            columns.append("voltage_v")
         for well in sorted(self.batch.samples):
             if wells is not None and well not in wells:
                 continue
             with (output / f"{self.stamp}_{well.label}.csv").open("x", encoding="utf-8-sig", newline="") as f:
                 writer = csv.writer(f)
-                writer.writerow(["well", "x", "y", "cycle", "total_cycles", "vre_raw", "avg_raw", "t_raw", "raw_line"])
+                writer.writerow(columns)
                 for s in self.batch.samples[well]:
-                    writer.writerow([well.label, well.x, well.y, s.cycle, s.total_cycles, s.vre, s.avg, s.tick, s.raw])
+                    row = [well.label, well.x, well.y, s.cycle, s.total_cycles, s.vre, s.avg, s.tick, s.raw]
+                    if config:
+                        row.append(config.voltage_v(s.vre))
+                    writer.writerow(row)
         (output / "metadata.json").write_text(
             json.dumps(self.batch.metadata(), ensure_ascii=False, indent=2), encoding="utf-8"
         )

@@ -1,6 +1,6 @@
 # Main Board（MB）↔ Raspberry Pi 通訊、逾時與繪圖對照
 
-整理日期：2026-12-09。本文依 Pi 程式 commit **`034722e`** 的實作核對，MB 指 ESP32 主板。這是「目前 Pi 如何處理」的說明，不代表已確認現場 Pi 版本或 `FW1108_GPT改` 的韌體內容。
+2026-12-17 更新 CV 電壓換算。MB 指 ESP32 主板。本文描述本專案的 Pi 程式，現場 Pi 版本與 `FW1108_GPT改` 的韌體內容仍須另行核對。
 
 現有文件另有 [三段握手協定](HANDSHAKE.md)、[ESP32 測試與 Debug SOP](ESP32-DEBUG-SOP.md) 及 [Connect 更新 SOP](CONNECT-SOP.md)。本文將命令交談、無回應判斷與資料顯示規則集中在一起，供雙方聯調。
 
@@ -45,7 +45,7 @@ sequenceDiagram
     MB->>PI: XSCAN_FUD END T:... ELAPSED:...
     Note over PI: 有下一欄就送下一欄掃描；否則保存並完成
     User->>PI: 點選有資料的孔位
-    Note over PI: 顯示該孔 VRE／AVG 原始值曲線
+    Note over PI: 顯示該孔掃描電壓與 AVG 原始值曲線
 ```
 
 數值為既有 FW 028 紀錄範例，不是要求所有設定都回相同數值；圖中的 `...` 是說明用佔位，實際回覆必須是符合格式的數值。以上訊息均須包含換行。
@@ -121,22 +121,34 @@ XS_FUD (1/1): 5,0 VRE=0 AVG=3.526562 T:42324
 |---|---|---|
 | `(1/1)` | `cycle=1`、`total_cycles=1` | 依 cycle 分成曲線；＋／− 控制顯示的循環數 |
 | `5,0` | X=5、Y=0；孔位 `6A` | X 是欄、Y 是列，從 0 起算；不可交換 X／Y |
-| `VRE=0` | `vre_raw=0.0` | **實機 CV 的水平軸**，直接使用 VRE 原始值 |
+| `VRE=0` | `vre_raw=0.0` | 實機 CV 的單向掃描階數索引。水平軸顯示該批次的掃描下限電壓 |
 | `AVG=3.526562` | `avg_raw=3.526562` | **垂直軸**，直接使用 AVG 原始值；Pi 不在此重新平均或換算電流 |
 | `T:42324` | `t_raw=42324` | CV 不把 T 當水平軸；同循環 T 倒退時，繪圖斷開線段避免跨接 |
 | 完整原文 | `raw_line`；診斷中的 RX line／bytes | 用於核對解析與接收證據 |
 
-目前 CSV 欄位為：
+實機與模擬 CV 的 CSV 欄位如下，末欄對應圖上的 `Voltage (V)`。
 
 ```text
-well,x,y,cycle,total_cycles,vre_raw,avg_raw,t_raw,raw_line
+well,x,y,cycle,total_cycles,vre_raw,avg_raw,t_raw,raw_line,voltage_v
 ```
 
-目前顯示規則：
+### 掃描電壓換算
+
+使用按 Start 時送出的 `APPCFG_RST` 上限、下限與總階數，見同批次 `metadata.json` 的 `config`。VRE 代表單向掃描的階數索引，無須知道 ADC 位元數。畫面與 CSV 共用下式，電壓代表設定值，不含 VREF 偏移、增益或硬體校正。
+
+```text
+單向階數 = resolution / 2
+voltage_v = (lower_mv + vre_raw × (upper_mv − lower_mv) / 單向階數) / 1000
+```
+
+例如 `APPCFG_RST 15 2500 -2500 1024` 每階為 5 / 512 V。VRE 依序為 0、256、512、256、0 時，電壓為 −2.5、0、+2.5、0、−2.5 V。圖上的刻度是繪圖程式等分座標軸的結果，不必對應到某一筆實際樣本。
+
+### 顯示規則
 
 - 點選有資料的孔位才進入該孔曲線頁；不是整欄混成同一條曲線。
 - 每個 cycle 的資料以**接收順序**連線，沒有將所有點依 VRE 重新排序；上掃與下掃保留原順序。
-- X／Y 軸依目前可見資料自動縮放；不是固定畫成 CV 設定的 ±2.5 V。若 MB 的 VRE 是 0～512 階碼，Pi 就顯示這些原始階碼，沒有自動轉成電壓。
+- 實機與模擬 CV 的 X 軸涵蓋完整設定範圍。若只掃到一半，曲線停在對應的電壓。Y 軸依可見資料自動縮放。
+- 文字重播的設定為佔位值，X 軸沿用 VRE 原值。文字重播與 CA 的 CSV 均保留原欄位，不新增 `voltage_v`。
 - 沒有做電流校正、背景扣除、平滑、抽掉異常值、逐點去重或上／下掃重新排序。座標會縮放到像素，刻度文字會格式化，但量測值不因此被修改。
 - `REAL_STEP`、`STEP_TIME`、`APPVREF_RST`、`APPVBASE_RST` 有保存為設定回覆，目前**沒有用它們推導電壓／電流換算公式**。
 - CA 實機未啟用；CA 模擬的水平軸才使用原始 T。實機 CV 也沒有套用模擬模式的四組排名分色。
@@ -177,10 +189,10 @@ well,x,y,cycle,total_cycles,vre_raw,avg_raw,t_raw,raw_line
 1. MB 的 firmware build／燒錄檔識別、實際 FW_VERSION 字串，以及 Pi 的 commit（有無本機修改）。
 2. MB SD 原始檔、Pi 診斷 ZIP、同批次 metadata／同一孔 CSV。
 3. Pi 實際曲線截圖，以及「需要的結果畫面」範例；註明同一孔、循環、上／下掃範圍。
-4. VRE／AVG／T 的正式定義、單位、零點、正負方向、校正或轉換公式；若本來已是物理量，也需確認。
+4. 確認該版主板的 VRE 範圍符合單向階數，並提供 AVG／T 的定義、單位及適用的校正公式。
 5. 未顯示斷線發生在待機、按 Start 後、量測中或完成後？MB 多久沒有回應？最後一行是什麼？USB 裝置當時是否仍存在？
 
-收到這些資料後，可把某一孔的原始樣本、Pi CSV、目前 `(VRE, AVG)` 畫法與期望公式逐點對照。不要先猜轉換係數或改排序，以免數字相同卻產生另一種錯誤圖形。
+可先逐筆核對 MB 的 VRE、AVG 與 CSV 的 `vre_raw`、`avg_raw`，再依同批設定檢查 `voltage_v` 與畫面座標。
 
 ## 程式依據
 
@@ -189,6 +201,7 @@ well,x,y,cycle,total_cycles,vre_raw,avg_raw,t_raw,raw_line
 | [transports.py](../instrument_ui/transports.py) | 串口開關、換行、原始 RX／TX、錯誤事件 |
 | [protocol.py](../instrument_ui/protocol.py) | 握手、設定回覆、樣本／START／END 的文字格式 |
 | [controller.py](../instrument_ui/controller.py) | 握手狀態、8 秒／30 秒計時、設定屏障、逐欄排程與停止 |
-| [widgets.py](../instrument_ui/widgets.py) | 單孔繪圖、VRE／AVG 軸、循環與接收順序 |
+| [domain.py](../instrument_ui/domain.py) | CV 掃描電壓換算與欄位單位 |
+| [widgets.py](../instrument_ui/widgets.py) | 單孔繪圖、掃描電壓與 AVG 軸、循環與接收順序 |
 | [storage.py](../instrument_ui/storage.py) | CSV 欄位與批次紀錄 |
 | [diagnostics.py](../instrument_ui/diagnostics.py) | 診斷事件、分段保存、快照匯出與缺漏資訊 |
