@@ -271,7 +271,7 @@ class Controller(QObject):
                 if event.kind == "sample":
                     wells.add(event.value.well)
         if not wells:
-            raise ValueError("檔案中沒有 FW 028 XS_FUD 量測資料")
+            raise ValueError("檔案中沒有 FW 028 XS_FDU 或 XS_FUD 量測資料")
         transport = ReplayTransport(path, self)
         self.connect_transport(transport)
         self._new_batch(Batch("CV", "replay", wells, CVConfig(), RGB()))
@@ -331,7 +331,8 @@ class Controller(QObject):
     def receive(self, raw: str):
         self.diagnostic("uart_rx_line", line=raw,
                         source=self.transport.source if self.transport else "unknown")
-        event = parse_line(raw, strict_handshake=bool(self.transport and self.transport.source == "serial"))
+        serial = bool(self.transport and self.transport.source == "serial")
+        event = parse_line(raw, strict_handshake=serial, require_fdu=serial and self.busy)
         if event.kind in ("invalid", "error"):
             self.diagnostic("protocol_error", line=raw, category=event.kind)
         if self.store and not self.storage_failed:
@@ -340,7 +341,7 @@ class Controller(QObject):
             except OSError as exc:
                 # Preserve the triggering sample in RAM even if the disk fails.
                 if self.busy and event.kind == "sample" and event.value.well in self.current_wells:
-                    self.batch.samples.setdefault(event.value.well, []).append(event.value)
+                    self._append_sample(event.value)
                 self.storage_failed = True
                 self.fault(f"資料寫入失敗：{exc}")
                 return
@@ -389,8 +390,7 @@ class Controller(QObject):
             if sample.well not in self.current_wells:
                 self.fault(f"收到未排程孔位 {sample.well.label}；原始訊息已保留")
                 return
-            points = self.batch.samples.setdefault(sample.well, [])
-            points.append(sample)
+            self._append_sample(sample)
             if state == "replaying":
                 self.replay_segment.add(sample.well)
                 self.replay_unfinished = True
@@ -421,6 +421,14 @@ class Controller(QObject):
                 self.batch.settings_reply["observed_end"] = event.value
                 self.replay_segment = set()
                 self.replay_unfinished = False
+
+    def _append_sample(self, sample):
+        if not self.batch.voltage_warning:
+            self.batch.check_fdu_code(sample)
+            if self.batch.voltage_warning:
+                self.log_line.emit(self.batch.voltage_warning)
+                self.diagnostic("cv_voltage_warning", reason=self.batch.voltage_warning)
+        self.batch.samples.setdefault(sample.well, []).append(sample)
 
     def _config_ready(self):
         if self.batch.state != "configuring":

@@ -230,8 +230,8 @@ def test_board_restart_or_version_change_during_measurement_preserves_data_and_l
     board.line.emit("APPCFG_RST OK")
     board.line.emit("REAL_STEP=1024 STEP_TIME=651")
     board.line.emit("APPVREF_RST=512 APPVBASE_RST=0")
-    board.line.emit("XSCAN_FUD START T:0")
-    board.line.emit("XS_FUD (1/1): 0,0 VRE=0 AVG=1 T:1")
+    board.line.emit("XSCAN_FDU START T:0")
+    board.line.emit("XS_FDU (1/1): 0,0 VRE=1023 AVG=1 T:1")
     board.line.emit(line)
     assert controller.batch.state == "fault"
     assert controller.hardware_uncertain and not controller.ready

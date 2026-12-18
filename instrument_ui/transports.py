@@ -143,20 +143,21 @@ class DemoTransport(Transport):
         if command.startswith("APPCFG_RST"):
             def reply():
                 self.line.emit("APPCFG_RST OK")
-                self.line.emit("REAL_STEP=1024 STEP_TIME=651")
+                self.line.emit(f"REAL_STEP={self.config.resolution} STEP_TIME=651")
                 self.line.emit("APPVREF_RST=512 APPVBASE_RST=0")
             self._defer(reply)
-        elif command.startswith("VRE_XSCAN_FUD") or command == "DEMO_CA_START":
-            if command.startswith("VRE_XSCAN_FUD"):
+        elif command.startswith("VRE_XSCAN_FDU ") or command == "DEMO_CA_START":
+            if command.startswith("VRE_XSCAN_FDU "):
                 x = int(command.split()[1])
                 self.wells = [w for w in self.all_wells if w.x == x]
-                half = self.config.resolution // 2
-                self.points = list(range(half + 1)) + list(range(half, -1, -1))
+                levels = range(self.config.resolution)
+                self.points = list(reversed(levels)) + list(levels)
             else:
                 self.points = list(range(int(self.config.duration_s / self.config.interval_s) + 1))
             self.index = 0
-            self.line.emit("VRE_XSCAN_FUD OK")
-            self.line.emit(f"XSCAN_FUD START T:{self.tick}")
+            self.scan_suffix = "FUD" if self.ca else "FDU"
+            self.line.emit(f"VRE_XSCAN_{self.scan_suffix} OK")
+            self.line.emit(f"XSCAN_{self.scan_suffix} START T:{self.tick}")
             self.timer.start()
         elif command == "Q":
             self.timer.stop()
@@ -178,7 +179,7 @@ class DemoTransport(Transport):
         for _ in range(8):
             if self.index >= len(self.points):
                 self.timer.stop()
-                self.line.emit(f"XSCAN_FUD END T:{self.tick} ELAPSED:{self.tick}")
+                self.line.emit(f"XSCAN_{self.scan_suffix} END T:{self.tick} ELAPSED:{self.tick}")
                 return
             vre = self.points[self.index]
             for well in self.wells:
@@ -189,17 +190,16 @@ class DemoTransport(Transport):
                     self.tick = round(t * 1000)
                     xvalue = self.config.target_v
                 else:
-                    half = self.config.resolution // 2
-                    position = vre / half
-                    downward = self.index > half
+                    position = 1 - vre / self.config.max_vre
+                    returning = self.index >= self.config.resolution
                     value = amplitude * exp(-((position - 0.65) / 0.15) ** 2)
-                    if downward:
+                    if returning:
                         value = -amplitude * 0.7 * exp(-((position - 0.35) / 0.18) ** 2)
                     value += 0.00015 * sin(self.index + well.y)
                     self.tick += 80
                     xvalue = vre
                 self.line.emit(
-                    f"XS_FUD (1/1): {well.x},{well.y} VRE={xvalue} AVG={value:.8f} T:{self.tick}"
+                    f"XS_{self.scan_suffix} (1/1): {well.x},{well.y} VRE={xvalue} AVG={value:.8f} T:{self.tick}"
                 )
             self.index += 1
 

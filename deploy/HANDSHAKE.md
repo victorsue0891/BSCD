@@ -107,7 +107,7 @@ ACK 排入／寫出只是 Pi 傳送進度；**READY 才是此協定的主板待�
 
 1. 主板先開、Pi 後開：應在開埠後收到持續廣播、送 ACK、收到 READY，再解鎖 Start。
 2. Pi 先開、主板後開：確認 USB 列舉後同樣完成上述流程。
-3. 主板延遲 READY：等待時 Start 必須不可用；READY 到達前不可送 APPCFG_RST 或 VRE_XSCAN_FUD。
+3. 主板延遲 READY：等待時 Start 必須不可用；READY 到達前不可送 APPCFG_RST 或 VRE_XSCAN_FDU。
 4. 在韌體測試模式忽略第一個 ACK，或省略第一次 READY：Pi 重送 ACK 後，主板再次回 READY，流程可完成且不開始量測。
 5. 主板不回 READY：8 秒後 Pi 鎖定失敗；持續 FW 不延長期限，遲到 READY 不放行。重新連線並重啟版本廣播後可恢復。
 6. 分段傳送 FW／READY，或一次傳多行：只在完整行到齊後處理；有前綴／註解／錯誤版本不得放行。

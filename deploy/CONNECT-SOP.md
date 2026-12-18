@@ -4,6 +4,8 @@
 
 **部署前先確認 ESP32 已支援新版握手：`FW_VERSION: 028 → FW_ACK 028 → READY 028`。** 2026-11-28 起，Pi 不再以收到版本就允許開始實機 CV；舊韌體需同步修改。請先閱讀 [雙方握手協定](HANDSHAKE.md)，保留舊版以便配套還原。
 
+CV 改為 `VRE_XSCAN_FDU` 先降後升。部署前請確認主板支援此命令，保留原版本。握手成功後仍須依 [ESP32 測試 SOP](ESP32-DEBUG-SOP.md) 核對 FDU 回覆與掃描順序。
+
 全程透過 Connect 操作 Pi，由 **Pi 自己從公開 GitHub repository 下載程式**，不需要 Windows SSH／SCP，也不需要在 Pi 登入 GitHub 或安裝 gh CLI。Pi 仍須能連上 GitHub 與 apt 套件來源。
 
 流程：**確認量測停止 → 停止服務 → 安裝套件 → 下載並測試 → 備份與替換 → 啟動與驗證**。每個指令區塊依序執行；發生錯誤就停在該步，不要繼續貼下一步。括號包住的區塊請完整貼上，`set -eu` 會在失敗時停止該區塊。

@@ -1,4 +1,4 @@
-"""FW 028 grammar backed by RefTxt1006.txt; unknown lines remain journalled."""
+"""FW 028 FDU scans and legacy FUD recordings; unknown lines remain journalled."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,7 +9,7 @@ from .domain import Sample, Well
 
 FLOAT = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 DATA = re.compile(
-    rf"^XS_FUD\s+\((\d+)/(\d+)\):\s*(\d+)\s*,\s*(\d+)\s+"
+    rf"^XS_(?:FDU|FUD)\s+\((\d+)/(\d+)\):\s*(\d+)\s*,\s*(\d+)\s+"
     rf"VRE=({FLOAT})\s+AVG=({FLOAT})\s+T:(\d+)\s*$"
 )
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -43,9 +43,12 @@ class LineFramer:
         return result
 
 
-def parse_line(raw: str, *, strict_handshake: bool = False) -> Event:
+def parse_line(raw: str, *, strict_handshake: bool = False, require_fdu: bool = False) -> Event:
     # Existing evidence includes human annotations; raw is preserved unchanged.
     line = ANSI.sub("", raw).split("<--", 1)[0].strip()
+    if require_fdu and (line == "VRE_XSCAN_FUD OK" or
+                        line.startswith(("XSCAN_FUD START ", "XSCAN_FUD END ", "XS_FUD ("))):
+        return Event("error", "要求 FDU 先降後升，主板回覆 FUD，請核對掃描方向")
     m = DATA.fullmatch(line)
     if m:
         cycle, total, x, y = map(int, m.groups()[:4])
@@ -57,7 +60,7 @@ def parse_line(raw: str, *, strict_handshake: bool = False) -> Event:
         except ValueError:
             return Event("invalid", raw)
         return Event("sample", sample)
-    if line.startswith("XS_FUD ("):
+    if line.startswith(("XS_FDU (", "XS_FUD (")):
         return Event("invalid", raw)
     # Live handshakes must be complete protocol lines, not annotated debug text.
     # Replay still accepts the human annotations in the historical fixture.
@@ -77,12 +80,12 @@ def parse_line(raw: str, *, strict_handshake: bool = False) -> Event:
     if re.fullmatch(r"(?:SLOPE|REAL_STEP|APPVREF_RST)=.*", line):
         pairs = re.findall(r"([A-Z][A-Z0-9_]*)=(-?\d+)", line)
         return Event("settings", {k: int(v) for k, v in pairs})
-    if line == "VRE_XSCAN_FUD OK":
+    if line in ("VRE_XSCAN_FDU OK", "VRE_XSCAN_FUD OK"):
         return Event("scan_ok")
-    m = re.fullmatch(r"XSCAN_FUD START T:(\d+)", line)
+    m = re.fullmatch(r"XSCAN_(?:FDU|FUD) START T:(\d+)", line)
     if m:
         return Event("start", int(m[1]))
-    m = re.fullmatch(r"XSCAN_FUD END T:(\d+) ELAPSED:(\d+)", line)
+    m = re.fullmatch(r"XSCAN_(?:FDU|FUD) END T:(\d+) ELAPSED:(\d+)", line)
     if m:
         return Event("end", {"T": int(m[1]), "ELAPSED": int(m[2])})
     if re.search(r"\b(?:ERROR|ERR|FAIL|FAILED|BUSY|INVALID)\b", line, re.I):
@@ -94,4 +97,4 @@ def scan_command(x: int, rgb) -> str:
     Well(x, 0)
     # Fixed repeat=1 follows the only observed FW 028 run (N14 assumption).
     # VREF/INCR are deliberately omitted; firmware owns automatic settings.
-    return f"VRE_XSCAN_FUD {x} {rgb.r} {rgb.g} {rgb.b} 1"
+    return f"VRE_XSCAN_FDU {x} {rgb.r} {rgb.g} {rgb.b} 1"

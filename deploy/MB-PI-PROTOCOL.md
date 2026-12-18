@@ -1,6 +1,6 @@
 # Main Board（MB）↔ Raspberry Pi 通訊、逾時與繪圖對照
 
-2026-12-17 更新 CV 電壓換算。MB 指 ESP32 主板。本文描述本專案的 Pi 程式，現場 Pi 版本與 `FW1108_GPT改` 的韌體內容仍須另行核對。
+2026-12-18 更新 CV 先降後升掃描與電壓換算。MB 指 ESP32 主板。本文描述本專案的 Pi 程式，現場 Pi 版本與 `FW1108_GPT改` 的韌體內容仍須另行核對。
 
 現有文件另有 [三段握手協定](HANDSHAKE.md)、[ESP32 測試與 Debug SOP](ESP32-DEBUG-SOP.md) 及 [Connect 更新 SOP](CONNECT-SOP.md)。本文將命令交談、無回應判斷與資料顯示規則集中在一起，供雙方聯調。
 
@@ -36,13 +36,13 @@ sequenceDiagram
     MB->>PI: APPCFG_RST OK
     MB->>PI: REAL_STEP=1024 STEP_TIME=651
     MB->>PI: APPVREF_RST=512 APPVBASE_RST=0
-    PI->>MB: VRE_XSCAN_FUD 5 255 255 255 1
-    MB->>PI: VRE_XSCAN_FUD OK
-    MB->>PI: XSCAN_FUD START T:40175
+    PI->>MB: VRE_XSCAN_FDU 5 255 255 255 1
+    MB->>PI: VRE_XSCAN_FDU OK
+    MB->>PI: XSCAN_FDU START T:40175
     loop 本欄量測資料
-        MB->>PI: XS_FUD (1/1): X,Y VRE=... AVG=... T:...
+        MB->>PI: XS_FDU (1/1): X,Y VRE=... AVG=... T:...
     end
-    MB->>PI: XSCAN_FUD END T:... ELAPSED:...
+    MB->>PI: XSCAN_FDU END T:... ELAPSED:...
     Note over PI: 有下一欄就送下一欄掃描；否則保存並完成
     User->>PI: 點選有資料的孔位
     Note over PI: 顯示該孔掃描電壓與 AVG 原始值曲線
@@ -56,9 +56,9 @@ sequenceDiagram
 | 握手 | 送 `FW_ACK 028`，等待 `READY 028` | 相符 READY 到達才解鎖；重試與期限見第 4 節 |
 | 設定畫面 | 修改數值或按 Next | 此時不送設定命令；按 Start 才送 |
 | `configuring` | `APPCFG_RST SLOPE V1 V2 STEP_RES` | `APPCFG_RST OK` 加上 `REAL_STEP`、`STEP_TIME`、`APPVREF_RST`、`APPVBASE_RST` 四個欄位全部收齊 |
-| `await_start` | `VRE_XSCAN_FUD X R G B 1` | 必須收到 `XSCAN_FUD START T:<整數>`；`VRE_XSCAN_FUD OK` 只是紀錄，單獨收到不會進入 running |
-| `running` | 接收 `XS_FUD` 樣本 | 只接受目前排程欄的孔位；每筆有效樣本加入該孔資料 |
-| 正常 END | 接收 `XSCAN_FUD END T:<整數> ELAPSED:<整數>` | 本欄每孔至少一筆才視為欄完成；並非完整筆數驗證 |
+| `await_start` | `VRE_XSCAN_FDU X R G B 1` | 必須收到 `XSCAN_FDU START T:<整數>`；`VRE_XSCAN_FDU OK` 只是紀錄，單獨收到不會進入 running |
+| `running` | 接收 `XS_FDU` 樣本 | 只接受目前排程欄的孔位；每筆有效樣本加入該孔資料 |
+| 正常 END | 接收 `XSCAN_FDU END T:<整數> ELAPSED:<整數>` | 本欄每孔至少一筆才視為欄完成；並非完整筆數驗證 |
 | 多欄 | 按 X 由小到大逐欄送掃描命令 | 上一欄 END 後才送下一欄；同批共用設定，不逐欄重送 APPCFG_RST |
 | 全批完成 | 無下一欄 | 停止量測計時、保存 metadata／CSV，進入 complete |
 
@@ -72,7 +72,7 @@ sequenceDiagram
 操作者按 Stop
 Pi -> MB: Q\n
 Pi 進入 stopping，等待最多 8 秒
-MB -> Pi: XSCAN_FUD END T:<整數> ELAPSED:<整數>\n
+MB -> Pi: XSCAN_FDU END T:<整數> ELAPSED:<整數>\n
 Pi 標示 interrupted，保留已接收資料
 ```
 
@@ -111,17 +111,17 @@ running 的 30 秒檢查是「有效樣本靜默」期限，不是整欄或整�
 
 ## 5. MB 傳來的樣本，如何變成 CSV 與畫面？
 
-範例（原文）：
+以下為 FDU 預期格式範例，實際回覆待主板驗證。
 
 ```text
-XS_FUD (1/1): 5,0 VRE=0 AVG=3.526562 T:42324
+XS_FDU (1/1): 5,0 VRE=0 AVG=3.526562 T:42324
 ```
 
 | 訊息欄位 | Pi 內部／CSV | 畫面用途 |
 |---|---|---|
 | `(1/1)` | `cycle=1`、`total_cycles=1` | 依 cycle 分成曲線；＋／− 控制顯示的循環數 |
 | `5,0` | X=5、Y=0；孔位 `6A` | X 是欄、Y 是列，從 0 起算；不可交換 X／Y |
-| `VRE=0` | `vre_raw=0.0` | 實機 CV 的單向掃描階數索引。水平軸顯示該批次的掃描下限電壓 |
+| `VRE=0` | `vre_raw=0.0` | 在 FDU 轉折點，水平軸顯示該批次的掃描上限電壓 |
 | `AVG=3.526562` | `avg_raw=3.526562` | **垂直軸**，直接使用 AVG 原始值；Pi 不在此重新平均或換算電流 |
 | `T:42324` | `t_raw=42324` | CV 不把 T 當水平軸；同循環 T 倒退時，繪圖斷開線段避免跨接 |
 | 完整原文 | `raw_line`；診斷中的 RX line／bytes | 用於核對解析與接收證據 |
@@ -134,14 +134,18 @@ well,x,y,cycle,total_cycles,vre_raw,avg_raw,t_raw,raw_line,voltage_v
 
 ### 掃描電壓換算
 
-使用按 Start 時送出的 `APPCFG_RST` 上限、下限與總階數，見同批次 `metadata.json` 的 `config`。VRE 代表單向掃描的階數索引，無須知道 ADC 位元數。畫面與 CSV 共用下式，電壓代表設定值，不含 VREF 偏移、增益或硬體校正。
+按 Start 後，Pi 先送 `APPCFG_RST` 設定速率、電壓上下限及階數。方向由每欄的 `VRE_XSCAN_FDU` 決定，上下限參數位置不交換。依 V9 命令定義，1024 階先由 1023 降至 0，再從 0 升至 1023。去程對應圖的左到右，回程由右到左。實機量測期間收到 FUD 的 OK、START、樣本或 END 時，Pi 會報方向不符並嘗試送 Q，不自動重送或改用 FUD。舊 FUD 紀錄仍可重播。
+
+畫面與 CSV 使用同批次 `metadata.json` 的 `config` 和 `cv_scan`。V9 與模擬採單向 N 個階位，含兩端。實機若首筆 VRE 明確等於設定階數 N，也接受以 N 為最高階碼。只依第一筆選定 N−1 或 N，整批固定，記錄於 `cv_scan.vre_at_lower_mv`。電壓代表設定值，不含 VREF 偏移、增益或硬體校正。
 
 ```text
-單向階數 = resolution / 2
-voltage_v = (lower_mv + vre_raw × (upper_mv − lower_mv) / 單向階數) / 1000
+最高階碼 = cv_scan.vre_at_lower_mv
+voltage_v = (upper_mv − vre_raw × (upper_mv − lower_mv) / 最高階碼) / 1000
 ```
 
-例如 `APPCFG_RST 15 2500 -2500 1024` 每階為 5 / 512 V。VRE 依序為 0、256、512、256、0 時，電壓為 −2.5、0、+2.5、0、−2.5 V。圖上的刻度是繪圖程式等分座標軸的結果，不必對應到某一筆實際樣本。
+例如 `APPCFG_RST 15 2500 -2500 1024` 時每階約 4.888 mV。VRE 依序為 1023、512、511、0 時，電壓約為 −2.5、−0.00244、+0.00244、+2.5 V。若去程與回程都各含 1024 筆，總共 2048 筆。舊紀錄 `RefTxt1006.txt` 的 FUD 只到 512，套用舊分母 512 到階碼 1023 會讓上限誤顯示為 7.49 V。
+
+若實機某孔首筆 VRE 不是預期最高階碼，或後續階碼超出範圍，Pi 仍保存樣本，並將本批切換成 VRE 原值顯示與匯出。查看 `metadata.json` 的 `voltage_warning` 和診斷事件 `cv_voltage_warning`，核對實際韌體的起點、轉折點及階碼定義。
 
 ### 顯示規則
 
@@ -174,7 +178,7 @@ voltage_v = (lower_mv + vre_raw × (upper_mv − lower_mv) / 單向階數) / 100
 | … | Pi 狀態 | configuring |
 | … | Pi → MB | APPCFG_RST … |
 | … | MB → Pi | 實際設定回覆各行 |
-| … | Pi → MB | VRE_XSCAN_FUD … |
+| … | Pi → MB | VRE_XSCAN_FDU … |
 | … | MB → Pi | START／最後一筆有效樣本／END |
 | … | Pi 狀態 | response_timeout／fault／complete，或尚無事件 |
 

@@ -22,10 +22,12 @@ def test_export_keeps_cycles_raw_values_and_unique_names(tmp_path):
     rows = list(csv.DictReader(next(first.glob("*.csv")).open(encoding="utf-8-sig")))
     assert [r["cycle"] for r in rows] == ["1", "2"]
     assert rows[0]["vre_raw"] == "1"
-    assert float(rows[0]["voltage_v"]) == -2.490234375
+    assert float(rows[0]["voltage_v"]) == pytest.approx(2.5 - 5 / 1023)
     assert rows[0]["avg_raw"] == "-0.2"
     assert rows[0]["raw_line"] == "raw 1"
-    units = json.loads((first / "metadata.json").read_text(encoding="utf-8"))["units"]
+    metadata = json.loads((first / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["cv_scan"] == {"command": "VRE_XSCAN_FDU", "vre_at_lower_mv": 1023, "vre_at_upper_mv": 0}
+    units = metadata["units"]
     assert units == {"VRE": "step", "voltage_v": "V", "AVG": None, "T": None}
     store.close()
 
@@ -33,21 +35,26 @@ def test_export_keeps_cycles_raw_values_and_unique_names(tmp_path):
 @pytest.mark.parametrize("resolution", [256, 512, 1024])
 def test_cv_scan_voltage_uses_configured_limits_in_both_directions(resolution):
     config = CVConfig(lower_mv=-700, upper_mv=1300, resolution=resolution)
-    half = resolution // 2
-    steps = [0, half // 2, half, half, half // 2, 0]
-    assert [config.voltage_v(vre) for vre in steps] == [-0.7, 0.3, 1.3, 1.3, 0.3, -0.7]
+    steps = list(range(resolution - 1, -1, -1)) + list(range(resolution))
+    volts = [config.voltage_v(vre) for vre in steps]
+    assert volts[0] == -0.7
+    assert volts[resolution - 1] == 1.3
+    assert volts == volts[::-1]
+    assert all(a < b for a, b in zip(volts, volts[1:resolution]))
 
 
 def test_partial_cv_plot_and_csv_use_same_voltage_scale(qapp, tmp_path, monkeypatch):
     well = Well(5, 0)
     batch = Batch("CV", "serial", {well}, CVConfig(), RGB(), state="interrupted")
-    batch.samples[well] = [Sample(well, 1, 1, step, 3.5, step, f"VRE={step}") for step in (0, 256)]
+    batch.samples[well] = [Sample(well, 1, 1, step, 3.5, tick, f"VRE={step}")
+                           for tick, step in enumerate((1023, 682))]
     store = SessionStore(tmp_path, batch)
     path = store.export()
     store.close()
     with next(path.glob("*.csv")).open(encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
-    assert [float(row["voltage_v"]) for row in rows] == [-2.5, 0.0]
+    assert [int(row["vre_raw"]) for row in rows] == [1023, 682]
+    assert [float(row["voltage_v"]) for row in rows] == pytest.approx([-2.5, -2.5 + 5 / 3])
 
     labels = {}
     paths = []
@@ -66,7 +73,7 @@ def test_partial_cv_plot_and_csv_use_same_voltage_scale(qapp, tmp_path, monkeypa
     plot.grab()
     assert "Voltage (V)" in labels and "AVG（原始值）" in labels
     assert {"-2.5", "-1.5", "-0.5", "0.5", "1.5", "2.5"} <= labels.keys()
-    assert paths[-1] == pytest.approx((labels["-2.5"] + labels["2.5"]) / 2)
+    assert paths[-1] == pytest.approx(labels["-2.5"] + (labels["2.5"] - labels["-2.5"]) / 3)
 
 
 @pytest.mark.parametrize("mode,source,config", [
@@ -121,13 +128,13 @@ def test_touch_layout_rgb_mapping_and_full_workflow(qapp, tmp_path, height):
     w.show_page(4)
     w.plate.selected = {Well(5, y) for y in range(8)}
     w.start_measurement()
-    for _ in range(100):
+    for _ in range(200):
         QTest.qWait(20)
         if not w.controller.busy:
             break
     assert w.size().width() == 800 and w.size().height() == height
     assert w.controller.batch.state == "complete"
-    assert sum(len(s) for s in w.controller.batch.samples.values()) == 2064
+    assert sum(len(s) for s in w.controller.batch.samples.values()) == 4096
     assert all(w.controller.batch.well_states[s] == "complete" for s in w.plate.selected)
     assert w.save_btn.isEnabled()
     assert not w.start_btn.isEnabled()
@@ -138,7 +145,12 @@ def test_touch_layout_rgb_mapping_and_full_workflow(qapp, tmp_path, height):
     assert w.result_page.plot.well == well
     config = w.display_batch.voltage_config
     samples = w.display_batch.samples[well]
-    assert [config.voltage_v(samples[i].vre) for i in (0, 64, 128, -1)] == [-2.5, 0, 2.5, -2.5]
+    assert [s.vre for s in samples] == list(range(255, -1, -1)) + list(range(256))
+    assert [config.voltage_v(samples[i].vre) for i in (0, 255, 256, -1)] == [-2.5, 2.5, 2.5, -2.5]
+    peak = max(samples, key=lambda s: s.avg)
+    valley = min(samples, key=lambda s: s.avg)
+    assert peak in samples[:256] and valley in samples[256:]
+    assert config.voltage_v(peak.vre) > config.voltage_v(valley.vre)
     exported = []
     w.export_data = exported.append
     next(b for b in w.result_page.findChildren(QPushButton) if b.text() == "Save data").click()

@@ -248,7 +248,7 @@ def test_diagnostics_dialog_export_keeps_event_loop_running(qapp, tmp_path):
         assert not dialog.worker.isRunning()
         assert dialog.progress.value() == 100, dialog.result.text()
         assert window.controller.batch.state == "complete"
-        assert sum(map(len, window.controller.batch.samples.values())) == 2064
+        assert sum(map(len, window.controller.batch.samples.values())) == 4096
         assert dialog.width() <= 800 and dialog.height() <= 480
         assert len(list(output.glob("*.zip"))) == 1
     finally:

@@ -51,7 +51,7 @@ class SessionStore:
                 for s in self.batch.samples[well]:
                     row = [well.label, well.x, well.y, s.cycle, s.total_cycles, s.vre, s.avg, s.tick, s.raw]
                     if config:
-                        row.append(config.voltage_v(s.vre))
+                        row.append(self.batch.voltage_v(s.vre))
                     writer.writerow(row)
         (output / "metadata.json").write_text(
             json.dumps(self.batch.metadata(), ensure_ascii=False, indent=2), encoding="utf-8"

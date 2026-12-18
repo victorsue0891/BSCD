@@ -150,7 +150,7 @@ class CurveWidget(QWidget):
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "量測資料將顯示於此")
             return
         if config:
-            xs = [config.voltage_v(s.vre) for s in samples]
+            xs = [self.batch.voltage_v(s.vre) for s in samples]
             # Show the full programmed sweep even when acquisition stopped early.
             xmin = min(config.lower_mv / 1000, min(xs))
             xmax = max(config.upper_mv / 1000, max(xs))
@@ -241,7 +241,8 @@ class ResultPage(QWidget):
         samples = batch.samples[well]
         self.maximum = len({s.cycle for s in samples})
         self.count = self.maximum
-        self.title.setText(f"{well.label} · {len(samples):,} 筆 · {batch.source.upper()}")
+        warning = " · 階碼不符，僅顯示原始值" if batch.voltage_warning else ""
+        self.title.setText(f"{well.label} · {len(samples):,} 筆 · {batch.source.upper()}{warning}")
         self.plot.batch, self.plot.well = batch, well
         self._adjust(0)
 

@@ -52,9 +52,15 @@ class CVConfig:
         self.validate()
         return f"APPCFG_RST {self.slope} {self.upper_mv} {self.lower_mv} {self.resolution}"
 
-    def voltage_v(self, vre: float) -> float:
-        """Nominal scan voltage. Both sweep directions use the same VRE index."""
-        mv = self.lower_mv + vre * (self.upper_mv - self.lower_mv) / (self.resolution // 2)
+    @property
+    def max_vre(self) -> int:
+        """V9 numbers the N levels in one sweep from 0 through N - 1."""
+        return self.resolution - 1
+
+    def voltage_v(self, vre: float, *, max_vre: int | None = None) -> float:
+        """FDU starts at the highest VRE code, on the low potential side."""
+        endpoint = self.max_vre if max_vre is None else max_vre
+        mv = self.upper_mv - vre * (self.upper_mv - self.lower_mv) / endpoint
         return mv / 1000
 
 
@@ -112,17 +118,43 @@ class Batch:
     settings_reply: dict = field(default_factory=dict)
     samples: dict[Well, list[Sample]] = field(default_factory=dict)
     well_states: dict[Well, str] = field(default_factory=dict)
+    fdu_start_vre: int | None = None
+    voltage_warning: str = ""
 
     @property
     def voltage_config(self) -> CVConfig | None:
         # Text replay uses a placeholder CVConfig, not the original scan limits.
+        if self.voltage_warning:
+            return None
         if self.mode == "CV" and self.source in ("serial", "demo") and isinstance(self.config, CVConfig):
             return self.config
         return None
 
+    def voltage_v(self, vre: float) -> float:
+        config = self.voltage_config
+        if config is None:
+            raise ValueError("此批次缺少可用的掃描電壓設定")
+        return config.voltage_v(vre, max_vre=self.fdu_start_vre)
+
+    def check_fdu_code(self, sample: Sample) -> None:
+        config = self.voltage_config
+        if self.source != "serial" or config is None:
+            return
+        # Lock the batch scale once, never rescale to the extrema of a partial sweep.
+        if self.fdu_start_vre is None and sample.vre in (config.max_vre, config.resolution):
+            self.fdu_start_vre = int(sample.vre)
+        start = self.fdu_start_vre
+        first = not self.samples.get(sample.well)
+        if start is None or not 0 <= sample.vre <= start or (first and sample.vre != start):
+            self.voltage_warning = (
+                f"{sample.well.label} VRE={sample.vre:g} 與掃描階碼範圍不符，"
+                "本批保留原始階碼，暫停電壓換算"
+            )
+
     def metadata(self) -> dict:
         units = {"VRE": None, "AVG": None, "T": None}
-        if self.voltage_config:
+        config = self.voltage_config
+        if config:
             units.update(VRE="step", voltage_v="V")
         return {
             "schema_version": 1, "batch_id": self.id, "mode": self.mode,
@@ -134,6 +166,9 @@ class Batch:
             "config": asdict(self.config), "rgb": asdict(self.rgb),
             "settings_reply": self.settings_reply,
             "repeat_command_value": 1,
+            "cv_scan": {"command": "VRE_XSCAN_FDU", "vre_at_lower_mv": self.fdu_start_vre or config.max_vre,
+                        "vre_at_upper_mv": 0} if config else None,
+            "voltage_warning": self.voltage_warning,
             "units": units,
             "note": "原始值未校正；END 僅代表收到批次結束，未保證資料完整性。模擬曲線及分色僅供展示。",
         }
@@ -143,7 +178,7 @@ RANK_COLORS = ("#71dba2", "#ffd19d", "#f3abc5", "#f17d82")
 
 
 def demo_ranking(batch: Batch) -> dict[Well, int]:
-    """Provisional demo only: ascending VRE branch, signed maximum per cycle.
+    """Provisional demo only: descending VRE branch, signed maximum per cycle.
 
     No clipping or outlier removal. Equal peaks use column/row order. Remainders
     go to earlier groups. Never call this for uncalibrated hardware data.
@@ -159,7 +194,7 @@ def demo_ranking(batch: Batch) -> dict[Well, int]:
             branch = []
             previous = None
             for sample in (s for s in samples if s.cycle == cycle):
-                if previous is not None and sample.vre < previous:
+                if previous is not None and sample.vre > previous:
                     break
                 branch.append(sample.avg)
                 previous = sample.vre

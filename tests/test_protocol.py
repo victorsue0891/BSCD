@@ -43,6 +43,8 @@ def test_ascii_fragments_and_multiple_lines():
 
 
 @pytest.mark.parametrize("line", [
+    "XS_FDU (0/1): 5,0 VRE=1023 AVG=1 T:42",
+    "XS_FDU (1/1): 5,0 VRE=nan AVG=1 T:42",
     "XS_FUD (0/1): 5,0 VRE=0 AVG=1 T:42",
     "XS_FUD (2/1): 5,0 VRE=0 AVG=1 T:42",
     "XS_FUD (1/1): 12,0 VRE=0 AVG=1 T:42",
@@ -64,6 +66,6 @@ def test_command_coordinates_and_rgb():
     assert Well(0, 0).label == "1A"
     assert Well(11, 7).label == "12H"
     assert CVConfig().command == "APPCFG_RST 15 2500 -2500 1024"
-    assert scan_command(5, RGB(10, 20, 30)) == "VRE_XSCAN_FUD 5 10 20 30 1"
+    assert scan_command(5, RGB(10, 20, 30)) == "VRE_XSCAN_FDU 5 10 20 30 1"
     with pytest.raises(ValueError):
         CVConfig(lower_mv=1000, upper_mv=1000).validate()

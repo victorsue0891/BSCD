@@ -4,7 +4,7 @@
 
 需要查詢整段交談、哪些情況會逾時／不會顯示斷線，以及 CSV 如何對應曲線，請先看 [MB ↔ Pi 通訊與繪圖對照](MB-PI-PROTOCOL.md)。
 
-**2026-11-28 起採三段握手，ESP32 韌體須配合修改。** 主板週期送 `FW_VERSION: 028`，Pi 回 `FW_ACK 028`，主板停止版本廣播並回 `READY 028`，Pi 才解鎖 Start。建議主板廣播間隔 500 ms；完整契約及重送邏輯見 [握手協定](HANDSHAKE.md)。現有量測命令仍為 `APPCFG_RST`、`VRE_XSCAN_FUD`，停止命令為 `Q`。
+**2026-11-28 起採三段握手，ESP32 韌體須配合修改。** 主板週期送 `FW_VERSION: 028`，Pi 回 `FW_ACK 028`，主板停止版本廣播並回 `READY 028`，Pi 才解鎖 Start。建議主板廣播間隔 500 ms；完整契約及重送邏輯見 [握手協定](HANDSHAKE.md)。CV 量測命令為 `APPCFG_RST`、`VRE_XSCAN_FDU`，停止命令為 `Q`。
 
 首次測試先完成第 1～4 節，接著依第 5 節執行各案例。問題發生後先保存第 6 節證據，再按第 7～9 節分析及恢復。
 
@@ -89,7 +89,7 @@ Pi 預設資料位置：
 4. 等待該欄結束，記錄結果、批次 ID、各孔筆數及檔案位置；不要以「畫面有曲線」作為唯一判準。
 5. 另存所需 CSV，並匯出涵蓋開始到結束的診斷 ZIP。完成後才按 CLR all 準備下一次測試。
 
-正常命令順序如下。這是 Log 判讀範例，**不是要在 Pi shell 貼上執行的指令**；其中回覆數值為既有案例，不要求所有設定都回相同數值。
+以下是 FDU 預期交談範例，供比對 Log 使用。請核對現場主板的實際 FDU 回覆前綴、VRE 起點及轉折點。
 
 ```text
 ESP32 -> Pi: FW_VERSION: 028
@@ -100,22 +100,24 @@ Pi -> ESP32: APPCFG_RST 15 2500 -2500 1024
 ESP32 -> Pi: APPCFG_RST OK
 ESP32 -> Pi: REAL_STEP=1024 STEP_TIME=651
 ESP32 -> Pi: APPVREF_RST=512 APPVBASE_RST=0
-Pi -> ESP32: VRE_XSCAN_FUD 5 255 255 255 1
-ESP32 -> Pi: VRE_XSCAN_FUD OK
-ESP32 -> Pi: XSCAN_FUD START T:40175
-ESP32 -> Pi: XS_FUD (1/1): 5,0 VRE=0 AVG=3.526562 T:42324
+Pi -> ESP32: VRE_XSCAN_FDU 5 255 255 255 1
+ESP32 -> Pi: VRE_XSCAN_FDU OK
+ESP32 -> Pi: XSCAN_FDU START T:40175
+ESP32 -> Pi: XS_FDU (1/1): 5,0 VRE=1023 AVG=3.526562 T:42324
              （其餘量測資料；應包含本欄 8 孔）
-ESP32 -> Pi: XSCAN_FUD END T:<整數> ELAPSED:<整數>
+ESP32 -> Pi: XSCAN_FDU END T:<整數> ELAPSED:<整數>
 ```
 
 Pi 的實際判斷條件：
 
 - 收到 `APPCFG_RST OK`，並收齊 `REAL_STEP`、`STEP_TIME`、`APPVREF_RST`、`APPVBASE_RST` 四個欄位後，才送掃描命令；設定回覆順序可不同，但文字需符合現有解析格式。
-- `VRE_XSCAN_FUD OK` 本身不會讓 Pi 進入量測中；還需要 `XSCAN_FUD START T:<整數>`。
-- `XS_FUD` 座標是 **X,Y**：X=0～11、Y=0～7，`5,0` 對應 **6A**。不要套用其他命令的 Y,X 順序。
+- `VRE_XSCAN_FDU OK` 本身不會讓 Pi 進入量測中；還需要 `XSCAN_FDU START T:<整數>`。
+- `XS_FDU` 座標是 **X,Y**：X=0～11、Y=0～7，`5,0` 對應 **6A**。不要套用其他命令的 Y,X 順序。
 - RGB 命令順序固定為 **R G B**，雖然介面排列是 R、B、G。三色相同的案例無法辨識交換問題；基本流程通過後，再用工程師同意的三個不同數值測一次。
 - 收到 END 且本欄每孔至少一筆資料，Pi 會標示該欄完成。這不是完整筆數驗證；既有紀錄的每孔 1,026 筆只是該案例觀察值，不是所有設定的通用驗收標準。
-- 以 `vre_raw`、`avg_raw`、`t_raw` 和 MB 原始紀錄逐筆比對。實機 CV 的 `voltage_v` 是依當批設定換算的掃描電壓。以上述 ±2.5 V、1024 階為例，上掃與下掃的 VRE 0、256、512 都應分別對應 −2.5、0、+2.5 V。中途停止也使用相同對照。
+- 以同孔、同循環的 `vre_raw`、`avg_raw`、`t_raw` 和 MB 原始紀錄逐筆比對。以上述 ±2.5 V、1024 階為例，預期 VRE 1023 → 0 → 1023，`voltage_v` 為 −2.5 → +2.5 → −2.5 V。若每段兩端皆取樣，轉折點 0 出現兩次，每孔共 2,048 筆。中途停止仍用原設定換算。
+- 若首筆實際回覆為 1024，Pi 也接受 1024 → 0 → 1024。檢查 `metadata.json` 的 `cv_scan.vre_at_lower_mv` 是否與主板起點相符，此時 VRE 512 對應 0 V。
+- 若收到 FUD 回覆，Pi 會報錯並嘗試停止。若 FDU 樣本起始階碼不符或超出範圍，Pi 保留原始資料，本批不換算電壓。請附上 TX、RX、`metadata.json` 與單孔 CSV 供核對。
 - 點孔位確認 X 軸標示 `Voltage (V)`、Y 軸顯示 AVG 原值。AVG 和 T 的單位仍待確認，Pi 的主機時間另見診斷欄位。
 
 ## 4. Stop 與逾時確認
@@ -125,7 +127,7 @@ Pi 的實際判斷條件：
 | 階段 | Pi 行為 | 工程師要確認的證據 |
 |---|---|---|
 | 按 Stop | 送 `Q`，進入 `stopping` | 查 TX 事件與主板端是否實際收到 Q；確認實際輸出狀態。 |
-| 收到停止結束訊息 | `stopping` 狀態收到 `XSCAN_FUD END ...` 時，標示 `interrupted`、保留部分資料 | 保存 END 原文、批次狀態與 CSV。 |
+| 收到停止結束訊息 | `stopping` 狀態收到 `XSCAN_FDU END ...` 時，標示 `interrupted`、保留部分資料 | 保存 END 原文、批次狀態與 CSV。 |
 | 設定／開始／停止等待 | 每個狀態等待上限 8 秒 | 超時會出現 `response_timeout`，對照它的 `state`。一般文字或 OK 不一定滿足轉態條件。 |
 | 量測中 | 自進入 running 或最後一筆有效且屬於當欄的樣本起，30 秒沒有下一筆即逾時 | 持續收到 FW／除錯文字不會重設這個樣本等待計時。 |
 | 實機量測異常 | 保留部分資料、嘗試送 Q，停止狀態待確認 | 不會自動重送掃描命令或自動續測；停止逾時後可能再看到故障處理送出的 Q。 |
@@ -252,8 +254,8 @@ RX bytes 與 RX line 是同一份 UART 資料的不同表示，不能重複計�
 | 有 bytes，沒有版本確認 | LF、原始版本字串、分段接收、亂碼 | 檢查是否實際為 `FW_VERSION: 028`，以及是否需要拼接數個 bytes 事件。 |
 | 有 FW 028，Start 仍不可用 | 是否已送 ACK 且收到相符 READY；另查選孔、舊批次、忙碌、CA 或停止狀態 | 先確認握手，不可只憑版本放行；逾時後重連並重新廣播。保存資料後清除舊批次；部分選孔會在開始時被拒絕。 |
 | 送 APPCFG_RST 後卡住 | 四個設定欄位與 OK 是否齊全、文字格式、8 秒逾時 | 附完整回覆與時間線，指出缺哪一項。 |
-| 送 VRE_XSCAN_FUD 後卡住 | 只有 OK 或也有 START；START 是否符合格式 | 查 await_start 逾時；不要手動補送第二次掃描。 |
-| 量測中故障 | 未排程座標、無效 XS_FUD、ERROR 類文字、Reset、串口錯誤、30 秒樣本中斷 | 保留第一個 fault 之前的事件；Q 可能是故障後的處置，不能反過來當成起因。 |
+| 送 VRE_XSCAN_FDU 後卡住 | 只有 OK 或也有 START；START 是否符合格式 | 查 await_start 逾時；不要手動補送第二次掃描。 |
+| 量測中故障 | 未排程座標、無效 XS_FDU、ERROR 類文字、Reset、串口錯誤、30 秒樣本中斷 | 保留第一個 fault 之前的事件；Q 可能是故障後的處置，不能反過來當成起因。 |
 | END 後孔位／筆數不對 | 原始座標、各孔 sample counts、欄切換順序 | END 不保證完整；需要主板端對這組參數的預期筆數依據。 |
 | Q 已寫出但沒有停止 | TX 佇列／寫出結果、主板是否收到、主板回覆及真實輸出狀態 | 列為停止流程未確認；依硬體方式確認安全狀態，再依第 9 節恢復。 |
 | UI 沒顯示重複 FW | `uart_rx_line`／`firmware_received` 是否仍存在 | UI 合併連續重複狀態且只保留最近 500 行，不能以畫面行數當作接收筆數。 |
